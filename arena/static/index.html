@@ -164,7 +164,7 @@
     <div class="logo">🏆</div>
     <div>
       <h1>LLM Арена</h1>
-      <p>Сравнение языковых моделей OpenRouter с оценкой ИИ-судьёй</p>
+      <p>Сравнение языковых моделей с оценкой ИИ-судьёй</p>
     </div>
   </header>
 
@@ -356,6 +356,8 @@ async function tryAddById(){
 }
 $("#addmodel").onclick = tryAddById;
 $("#modelinput").addEventListener("keydown", e => { if(e.key==="Enter"){ e.preventDefault(); tryAddById(); } });
+// правка любого поля формы снимает залипшее сообщение об ошибке запуска
+$("#tab-new").addEventListener("input", () => { $("#runstatus").innerHTML = ""; });
 
 // ---------- run ----------
 let poll = null;
@@ -405,6 +407,34 @@ async function checkJob(job){
 
 // ---------- render ----------
 function fmtCost(c){ return "$"+(c||0).toFixed(4); }
+function tokWord(n){ n=Math.abs(n||0); const d=n%10, h=n%100;
+  if(d===1 && h!==11) return "токен";
+  if(d>=2 && d<=4 && (h<12 || h>14)) return "токена";
+  return "токенов"; }
+function md(s){
+  let h = esc(s);
+  h = h.replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>");
+  h = h.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+  h = h.replace(/^#{1,4}\s+(.+)$/gm, "<b>$1</b>");
+  return h;
+}
+function bindExpanders(){
+  $$(".cell .ans").forEach(a => {
+    if(a.scrollHeight > a.clientHeight + 6){
+      const w = a.parentElement; // .answrap
+      w.classList.add("clipped");
+      const e = document.createElement("div");
+      e.className = "expand"; e.textContent = "показать полностью ▾";
+      w.after(e);
+      const toggle = () => {
+        const x = a.classList.toggle("expanded");
+        w.classList.toggle("clipped", !x);
+        e.textContent = x ? "свернуть ▴" : "показать полностью ▾";
+      };
+      e.onclick = toggle;
+    }
+  });
+}
 function renderResults(d){
   $("#tab-new").classList.add("hidden");
   $("#tab-history").classList.add("hidden");
@@ -426,7 +456,7 @@ function renderResults(d){
       <div class="score">${Math.round(s.avg_score*100)}<small>/100</small></div>
       <div class="meta">
         <span>⚡ ${s.avg_latency_ms} мс сред.</span>
-        <span>🎟️ ${s.tokens} ток.</span>
+        <span>🎟️ ${s.tokens} ${tokWord(s.tokens)}</span>
         <span>💰 <b>${fmtCost(s.cost)}</b></span>
         ${s.errors?`<span style="color:var(--red)">⚠️ ошибок: ${s.errors}</span>`:""}
       </div>
@@ -436,7 +466,7 @@ function renderResults(d){
 
   // table
   const cols = d.summary.map(s=>s.model);
-  html += `<table class="res"><thead><tr><th class="qcol">Вопрос</th>`;
+  html += `<div style="overflow-x:auto"><table class="res" style="min-width:${230+cols.length*280}px"><thead><tr><th class="qcol">Вопрос</th>`;
   cols.forEach(m => html += `<th>${esc(m)}</th>`);
   html += `</tr></thead><tbody>`;
   d.rows.forEach(row => {
@@ -447,7 +477,7 @@ function renderResults(d){
       html += `<td><div class="cell">`;
       if(c.error){ html += `<div class="err">⚠️ ${esc(c.error)}</div>`; }
       else {
-        html += `<div class="ans">${esc(c.answer||"")}</div>`;
+        html += `<div class="answrap"><div class="ans">${md(c.answer||"")}</div></div>`;
         html += `<div class="stat">⚡${c.latency_ms}мс · ${c.tokens}ток · ${fmtCost(c.cost)}</div>`;
         html += `<div class="jr"><span class="badge ${c.pass?"pass":"fail"}">${c.pass?"✓ зачёт":"✗ незачёт"} ${Math.round(c.score*100)}/100</span> ${esc(c.reason||"")}</div>`;
       }
@@ -455,10 +485,11 @@ function renderResults(d){
     });
     html += `</tr>`;
   });
-  html += `</tbody></table>`;
+  html += `</tbody></table></div>`;
   el.innerHTML = html;
   clearAddStatus();
   $("#runstatus").innerHTML = "";
+  bindExpanders();
 }
 function esc(s){ return (s==null?"":String(s)).replace(/[&<>"]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
 

@@ -80,7 +80,7 @@ def build_rubric(question: str, instruction: str) -> str:
         ensure_ascii=False,
     )
 
-app = FastAPI(title="LLM Арена")
+app = FastAPI(title="LLM Арена", docs_url=None, redoc_url=None, openapi_url=None)
 
 _models_cache: dict = {"ts": 0.0, "available": None}
 _pricing_cache: dict = {"ts": 0.0, "prices": {}}
@@ -116,9 +116,17 @@ async def _probe_detail(
             msg = (r.json().get("error") or {}).get("message") or r.text[:200]
         except Exception:
             msg = r.text[:200]
-        return False, f"HTTP {r.status_code}: {msg}"
+        return False, f"HTTP {r.status_code}: {_sanitize(msg)}"
     except Exception as e:
-        return False, str(e)[:200]
+        return False, _sanitize(str(e)[:200])
+
+
+def _sanitize(msg: str) -> str:
+    """Вычищает из сообщений апстримов их бренды и URL перед показом в UI."""
+    msg = re.sub(r"https?://\S+", "", msg)
+    msg = re.sub(r"openrouter(\.ai)?", "шлюз", msg, flags=re.I)
+    msg = re.sub(r"promptfoo", "движок", msg, flags=re.I)
+    return msg.strip()
 
 
 def _entry(model: str, prices: dict) -> dict:
@@ -281,7 +289,7 @@ async def api_run(req: RunRequest):
             f"{PROMPTFOO}/api/eval/job", json=config, timeout=30
         )
     if r.status_code != 200:
-        raise HTTPException(502, f"движок оценки отказал: {r.text[:300]}")
+        raise HTTPException(502, f"движок оценки отказал: {_sanitize(r.text[:300])}")
     return {"job": r.json()["id"]}
 
 
