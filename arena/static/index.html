@@ -277,6 +277,7 @@ function priceStr(p){ return (p && (p.price_in||p.price_out)) ? `$${p.price_in}/
 function refreshPopAdded(){
   $$("#popular .chip").forEach(c => c.classList.toggle("added", selected.has(c.dataset.id)));
 }
+function clearAddStatus(){ const st=$("#addstatus"); st.className="addstatus"; st.textContent=""; }
 function renderChips(){
   const box = $("#selchips");
   if(!selected.size){
@@ -288,7 +289,7 @@ function renderChips(){
       chip.className = "chip";
       const ps = priceStr(priceMap[id]);
       chip.innerHTML = `<span>${esc(id)}</span>${ps?`<span class="cp">${ps}</span>`:""}<span class="cx" title="Убрать">×</span>`;
-      chip.querySelector(".cx").onclick = () => { selected.delete(id); renderChips(); };
+      chip.querySelector(".cx").onclick = () => { selected.delete(id); clearAddStatus(); renderChips(); };
       box.appendChild(chip);
     });
   }
@@ -317,7 +318,7 @@ async function loadModels(){
       chip.className = "chip"; chip.dataset.id = m.id;
       const ps = priceStr(m);
       chip.innerHTML = `<span>${esc(m.id)}</span>${ps?`<span class="cp">${ps}</span>`:""}`;
-      chip.onclick = () => { addModel(m.id); };
+      chip.onclick = () => { clearAddStatus(); addModel(m.id); };
       pop.appendChild(chip);
     });
   }
@@ -327,6 +328,33 @@ async function loadModels(){
   if(smart && !$("#judge").value) $("#judge").value = smart.id;
 }
 loadModels();
+
+async function tryAddById(){
+  const inp = $("#modelinput");
+  const id = inp.value.trim();
+  const st = $("#addstatus");
+  if(!id) return;
+  if(selected.has(id)){ st.className = "addstatus err"; st.textContent = "✗ Эта модель уже добавлена."; return; }
+  st.className = "addstatus";
+  st.innerHTML = `<span class="spin" style="width:12px;height:12px;display:inline-block;vertical-align:-2px"></span> Проверяю <b>${esc(id)}</b>…`;
+  try {
+    const r = await fetch("/api/validate_model?model=" + encodeURIComponent(id));
+    const d = await r.json();
+    if(d.ok){
+      priceMap[id] = { price_in:d.price_in, price_out:d.price_out };
+      addModel(id);
+      inp.value = "";
+      const ps = priceStr(d);
+      st.className = "addstatus ok"; st.innerHTML = `✓ Добавлена: <b>${esc(id)}</b>${ps?` · ${ps} за 1М ток.`:""}`;
+    } else {
+      st.className = "addstatus err"; st.textContent = `✗ Не добавлена: ${d.error || "модель недоступна на ключе"}`;
+    }
+  } catch(e){
+    st.className = "addstatus err"; st.textContent = "Ошибка проверки: " + e.message;
+  }
+}
+$("#addmodel").onclick = tryAddById;
+$("#modelinput").addEventListener("keydown", e => { if(e.key==="Enter"){ e.preventDefault(); tryAddById(); } });
 
 // ---------- run ----------
 let poll = null;
@@ -428,6 +456,7 @@ function renderResults(d){
   });
   html += `</tbody></table>`;
   el.innerHTML = html;
+  clearAddStatus();
   $("#runstatus").innerHTML = "";
 }
 function esc(s){ return (s==null?"":String(s)).replace(/[&<>"]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
