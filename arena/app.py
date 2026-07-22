@@ -6,6 +6,7 @@
 
 import asyncio
 import os
+import re
 import time
 import json as jsonlib
 
@@ -17,6 +18,7 @@ from pydantic import BaseModel, Field
 PROMPTFOO = os.environ.get("PROMPTFOO_URL", "http://promptfoo:3000")
 OR_KEY = os.environ["OPENROUTER_API_KEY"]
 OR_BASE = "https://openrouter.ai/api/v1"
+RUN_PREFIX = "Арена: "
 
 # Лимиты стоимости прогона (защита от abuse: без них один запрос = неограниченный счёт).
 MAX_QUESTIONS = int(os.environ.get("ARENA_MAX_QUESTIONS", "20"))
@@ -222,7 +224,7 @@ async def api_run(req: RunRequest):
     name = req.name.strip() or (base[:60] + ("…" if len(base) > 60 else ""))
 
     config = {
-        "description": name,
+        "description": RUN_PREFIX + name,
         "prompts": [prompt],
         "providers": [
             {"id": f"openrouter:{m}", "config": {"max_tokens": MAX_OUTPUT_TOKENS}}
@@ -252,7 +254,7 @@ async def api_run(req: RunRequest):
     return {"job": r.json()["id"]}
 
 
-def _transform(result: dict, prices: dict) -> dict:
+def _transform(result: dict, config: dict | None, prices: dict) -> dict:
     """promptfoo result -> компактная структура для UI."""
     entries = result.get("results", [])
     by_q: dict[int, dict] = {}
@@ -321,6 +323,21 @@ def _transform(result: dict, prices: dict) -> dict:
         )
     summary.sort(key=lambda s: (-s["avg_score"], s["avg_latency_ms"]))
 
+    criteria = ""
+    instruction = ""
+    if config:
+        try:
+            tests = config.get("tests") or []
+            if tests:
+                criteria = (tests[0].get("assert") or [{}])[0].get("value", "")
+            praw = (config.get("prompts") or [""])[0]
+            if praw.startswith("["):
+                for msg in jsonlib.loads(praw):
+                    if msg.get("role") == "system":
+                        instruction = msg.get("content", "")
+        except Exception:
+            pass
+
     rows = [by_q[k] for k in sorted(by_q)]
     # порядок ячеек в строках — как в summary (лучшие слева)
     order = {s["model"]: i for i, s in enumerate(summary)}
@@ -331,6 +348,8 @@ def _transform(result: dict, prices: dict) -> dict:
         "summary": summary,
         "winner": summary[0]["model"] if summary else None,
         "rows": rows,
+        "criteria": criteria,
+        "instruction": instruction,
     }
 
 
@@ -344,7 +363,7 @@ async def api_run_status(job_id: str):
     status = d.get("status")
     if status in ("complete",):
         prices = await _load_pricing()
-        out = _transform(d.get("result") or {}, prices)
+        out = _transform(d.get("result") or {}, None, prices)
         out["status"] = "complete"
         out["evalId"] = d.get("evalId")
         return out
@@ -352,6 +371,45 @@ async def api_run_status(job_id: str):
         logs = d.get("logs") or []
         return {"status": "error", "error": "\n".join(map(str, logs[-5:]))}
     return {"status": status or "in-progress"}
+
+
+@app.get("/api/history")
+async def api_history():
+    async with httpx.AsyncClient() as client:
+        r = await client.get(f"{PROMPTFOO}/api/results", timeout=30)
+    if r.status_code != 200:
+        raise HTTPException(502, "движок не отвечает")
+    items = []
+    for e in r.json().get("data", []):
+        desc = e.get("description") or ""
+        if not desc.startswith(RUN_PREFIX):
+            continue
+        items.append(
+            {
+                "evalId": e["evalId"],
+                "name": desc[len(RUN_PREFIX):],
+                "createdAt": e.get("createdAt"),
+                "numTests": e.get("numTests"),
+                "passRate": e.get("passRate"),
+            }
+        )
+    return {"runs": items}
+
+
+@app.get("/api/history/{eval_id}")
+async def api_history_item(eval_id: str):
+    if not re.fullmatch(r"[\w:.-]+", eval_id):
+        raise HTTPException(400, "bad id")
+    async with httpx.AsyncClient() as client:
+        r = await client.get(f"{PROMPTFOO}/api/results/{eval_id}", timeout=30)
+    if r.status_code != 200:
+        raise HTTPException(404, "прогон не найден")
+    data = r.json().get("data") or {}
+    prices = await _load_pricing()
+    out = _transform(data.get("results") or {}, data.get("config"), prices)
+    out["status"] = "complete"
+    out["evalId"] = eval_id
+    return out
 
 
 @app.get("/health")

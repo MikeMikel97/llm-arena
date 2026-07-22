@@ -252,6 +252,7 @@ function showTab(name){
   $("#tab-history").classList.toggle("hidden", name!=="history");
   $("#tab-results").classList.add("hidden");
   if(name==="new"){ $("#tab-new").classList.remove("hidden"); }
+  if(name==="history") loadHistory();
 }
 $("#backfromres").onclick = () => { $("#tab-results").classList.add("hidden"); $("#tab-new").classList.remove("hidden"); $$(".tab").forEach(t=>t.classList.toggle("active",t.dataset.tab==="new")); };
 
@@ -460,6 +461,32 @@ function renderResults(d){
   $("#runstatus").innerHTML = "";
 }
 function esc(s){ return (s==null?"":String(s)).replace(/[&<>"]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+
+// ---------- history ----------
+async function loadHistory(){
+  const box = $("#hist");
+  box.innerHTML = `<div class="status"><div class="spin"></div> Загружаю…</div>`;
+  const r = await fetch("/api/history");
+  const d = await r.json();
+  if(!d.runs.length){ box.innerHTML = `<div class="empty">Пока нет сохранённых прогонов.<br>Запустите первое сравнение.</div>`; return; }
+  box.innerHTML = "";
+  d.runs.forEach(run => {
+    const row = document.createElement("div");
+    row.className = "hrow";
+    const dt = run.createdAt ? new Date(run.createdAt).toLocaleString("ru-RU") : "";
+    row.innerHTML = `<div><div class="hn">${esc(run.name)}</div><div class="hmeta">${run.numTests||0} вопр. · ${dt}</div></div>
+      <div class="hmeta">${run.passRate!=null?Math.round(run.passRate)+"% зачёт":""} →</div>`;
+    row.onclick = () => openHistory(run.evalId);
+    box.appendChild(row);
+  });
+}
+async function openHistory(id){
+  $("#runstatus").innerHTML = "";
+  const r = await fetch("/api/history/"+encodeURIComponent(id));
+  if(!r.ok){ alert("Не удалось загрузить прогон"); return; }
+  const d = await r.json();
+  renderResults(d);
+}
 </script>
 </body>
 </html>
