@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LLM Арена</title>
+<style>
+  :root {
+    --bg: #0d0b0a;
+    --panel: #16130f;
+    --panel-2: #1d1813;
+    --border: #2a231b;
+    --text: #f1e9e0;
+    --muted: #9a8f80;
+    --accent: #ff7a1a;
+    --accent-soft: rgba(255,122,26,.12);
+    --green: #4ade80;
+    --red: #f87171;
+    --radius: 12px;
+  }
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body {
+    background:
+      radial-gradient(60rem 32rem at 100% -10rem, rgba(255,122,26,.10), transparent 60%),
+      var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Ubuntu, sans-serif;
+    min-height: 100vh;
+    line-height: 1.5;
+  }
+  a { color: var(--accent); }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 28px 22px 80px; }
+  header.top { display:flex; align-items:center; gap:14px; margin-bottom: 6px; }
+  .logo { width:40px; height:40px; border-radius:11px; background:var(--accent);
+    display:flex; align-items:center; justify-content:center; font-size:22px;
+    box-shadow: 0 4px 18px rgba(255,122,26,.35); flex:none; }
+  header.top h1 { font-size: 1.55rem; font-weight: 700; letter-spacing:-.4px; }
+  header.top p { color: var(--muted); font-size: .92rem; margin-top:1px; }
+  .tabs { display:flex; gap:6px; margin: 22px 0 20px; border-bottom:1px solid var(--border); }
+  .tab { padding:10px 16px; cursor:pointer; color:var(--muted); font-weight:600;
+    font-size:.94rem; border-bottom:2px solid transparent; margin-bottom:-1px; }
+  .tab.active { color:var(--text); border-bottom-color: var(--accent); }
+
+  .grid2 { display:grid; grid-template-columns: 1fr 1fr; gap:18px; }
+  @media (max-width: 860px){ .grid2 { grid-template-columns:1fr; } }
+
+  .card { background:var(--panel); border:1px solid var(--border); border-radius:var(--radius);
+    padding:18px; }
+  .card h3 { font-size:.82rem; text-transform:uppercase; letter-spacing:.6px;
+    color:var(--muted); margin-bottom:12px; font-weight:700; display:flex; align-items:center; gap:8px; }
+  .card h3 .n { background:var(--accent); color:#000; width:20px; height:20px; border-radius:50%;
+    display:inline-flex; align-items:center; justify-content:center; font-size:.72rem; }
+
+  label.fld { display:block; font-size:.85rem; color:var(--muted); margin:12px 0 5px; }
+  textarea, input[type=text], select {
+    width:100%; background:var(--panel-2); border:1px solid var(--border); color:var(--text);
+    border-radius:9px; padding:10px 12px; font-size:.95rem; font-family:inherit; resize:vertical; }
+  textarea:focus, input:focus, select:focus { outline:none; border-color:var(--accent); }
+  textarea { min-height:96px; line-height:1.55; }
+  .hint { font-size:.78rem; color:var(--muted); margin-top:5px; }
+
+  .chips { display:flex; flex-wrap:wrap; gap:8px; }
+  .selchips { min-height:20px; margin-bottom:12px; }
+  .chip { display:inline-flex; align-items:center; gap:8px; background:var(--accent-soft);
+    border:1px solid var(--accent); color:var(--text); border-radius:20px;
+    padding:6px 8px 6px 13px; font-size:.88rem; }
+  .chip .cp { font-size:.72rem; color:var(--muted); font-family:ui-monospace,monospace; }
+  .chip .cx { cursor:pointer; color:var(--muted); font-size:1.2rem; line-height:1; padding:0 3px; }
+  .chip .cx:hover { color:var(--red); }
+  .popwrap { position:relative; }
+  .popwrap::after { content:""; position:absolute; left:0; right:8px; bottom:0; height:24px;
+    background:linear-gradient(transparent, var(--panel)); pointer-events:none; }
+  .chips.pop { max-height:180px; overflow-y:auto; padding-bottom:20px;
+    scrollbar-width:thin; scrollbar-color:rgba(154,143,128,.3) transparent; }
+  .chips.pop::-webkit-scrollbar { width:6px; }
+  .chips.pop::-webkit-scrollbar-thumb { background:rgba(154,143,128,.3); border-radius:3px; }
+  .chips.pop .chip { background:var(--panel-2); border-color:var(--border); cursor:pointer; padding:6px 13px; }
+  .chips.pop .chip:hover { border-color:var(--accent); }
+  .chips.pop .chip.added { opacity:.4; pointer-events:none; }
+  .addmodel { display:flex; gap:8px; }
+  .addmodel input { flex:1; font-family:ui-monospace,monospace; font-size:.9rem; }
+  .btn.small { padding:10px 18px; font-size:.92rem; white-space:nowrap; }
+  .poplabel { font-size:.78rem; color:var(--muted); margin:16px 0 9px; text-transform:uppercase; letter-spacing:.5px; font-weight:600; }
+  .addstatus { font-size:.82rem; margin-top:8px; min-height:16px; }
+  .addstatus.err { color:var(--red); }
+  .addstatus.ok { color:var(--green); }
+
+  .btn { background:var(--accent); color:#000; border:none; border-radius:10px;
+    padding:13px 22px; font-size:1rem; font-weight:700; cursor:pointer; transition:filter .12s; }
+  .btn:hover { filter:brightness(1.08); }
+  .btn:disabled { opacity:.5; cursor:not-allowed; }
+  .btn.sec { background:transparent; border:1px solid var(--border); color:var(--text); font-weight:600; }
+  .runbar { margin-top:20px; display:flex; align-items:center; gap:14px; }
+
+  .qlist { display:flex; flex-direction:column; gap:8px; }
+  .qitem { position:relative; }
+  .qitem textarea { min-height:42px; width:100%; padding-right:38px; }
+  .qdel { position:absolute; top:5px; right:5px; background:none; border:none; color:var(--muted); font-size:1.2rem; cursor:pointer; line-height:1; padding:3px 6px; }
+  .qdel:hover { color:var(--red); }
+  .addq { color:var(--accent); background:none; border:1px dashed var(--border); border-radius:9px;
+    padding:9px; cursor:pointer; font-weight:600; font-size:.88rem; }
+
+  /* results */
+  .podium { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; margin-bottom:20px; }
+  .pcard { background:var(--panel); border:1px solid var(--border); border-radius:var(--radius); padding:16px; position:relative; }
+  .pcard.win { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent-soft), 0 8px 30px rgba(255,122,26,.14); }
+  .pcard .rank { font-size:.72rem; color:var(--muted); text-transform:uppercase; letter-spacing:.5px; }
+  .pcard .crown { position:absolute; top:-11px; right:12px; font-size:1.15rem; }
+  .pcard .pm { font-weight:700; font-size:1rem; margin:3px 0 10px; word-break:break-word; }
+  .pcard .score { font-size:2rem; font-weight:800; color:var(--accent); line-height:1; }
+  .pcard .score small { font-size:.85rem; color:var(--muted); font-weight:600; }
+  .pcard .meta { font-size:.78rem; color:var(--muted); margin-top:10px; display:flex; flex-direction:column; gap:2px; }
+  .pcard .meta b { color:var(--text); font-weight:600; }
+
+  table.res { width:100%; border-collapse:collapse; margin-top:4px; table-layout:fixed; }
+  table.res th, table.res td { border:1px solid var(--border); padding:0; vertical-align:top; text-align:left; }
+  table.res th { background:var(--panel-2); padding:10px 12px; font-size:.85rem; position:sticky; top:0; }
+  table.res th.qcol { width:230px; }
+  .cell { padding:11px 12px; }
+  .cell .answrap { position:relative; }
+  .cell .ans { font-size:.9rem; white-space:pre-wrap; word-break:break-word; max-height:220px; overflow-y:auto;
+    padding-right:6px; scrollbar-width:thin; scrollbar-color:rgba(154,143,128,.3) transparent; }
+  .cell .ans::-webkit-scrollbar { width:6px; }
+  .cell .ans::-webkit-scrollbar-thumb { background:rgba(154,143,128,.3); border-radius:3px; }
+  .cell .answrap.clipped::after { content:""; position:absolute; left:0; right:8px; bottom:0; height:26px;
+    background:linear-gradient(transparent, var(--panel)); pointer-events:none; }
+  .cell .ans.expanded { max-height:none; }
+  .cell .expand { color:var(--accent); font-size:.78rem; cursor:pointer; margin-top:5px; user-select:none; }
+  .cell .expand:hover { text-decoration:underline; }
+  .cell .ans code, .cell .ans b { word-break:break-word; }
+  .cell .ans code { background:var(--panel-2); padding:1px 5px; border-radius:5px; font-size:.85em; }
+  .cell .jr { margin-top:9px; padding-top:9px; border-top:1px dashed var(--border); font-size:.79rem; color:var(--muted); }
+  .badge { display:inline-flex; align-items:center; gap:5px; font-size:.75rem; font-weight:700;
+    padding:2px 8px; border-radius:20px; }
+  .badge.pass { background:rgba(74,222,128,.13); color:var(--green); }
+  .badge.fail { background:rgba(248,113,113,.13); color:var(--red); }
+  .qcell { padding:11px 12px; font-size:.9rem; font-weight:600; }
+  .cell .stat { font-size:.72rem; color:var(--muted); margin-top:7px; font-family:ui-monospace,monospace; }
+  .cell .err { color:var(--red); font-size:.82rem; }
+
+  .status { display:flex; align-items:center; gap:10px; color:var(--muted); font-size:.95rem; }
+  .spin { width:18px; height:18px; border:2px solid var(--border); border-top-color:var(--accent);
+    border-radius:50%; animation:sp .8s linear infinite; }
+  @keyframes sp { to { transform:rotate(360deg); } }
+  .empty { color:var(--muted); text-align:center; padding:50px 20px; }
+  .errbox { background:rgba(248,113,113,.08); border:1px solid rgba(248,113,113,.3); color:#fca5a5;
+    border-radius:10px; padding:14px; font-size:.9rem; white-space:pre-wrap; }
+  .critbar { background:var(--accent-soft); border:1px solid var(--border); border-radius:10px;
+    padding:12px 14px; margin-bottom:18px; font-size:.9rem; }
+  .critbar b { color:var(--accent); }
+
+  .hist { display:flex; flex-direction:column; gap:9px; }
+  .hrow { display:flex; justify-content:space-between; align-items:center; background:var(--panel);
+    border:1px solid var(--border); border-radius:10px; padding:13px 16px; cursor:pointer; transition:border-color .12s; }
+  .hrow:hover { border-color:var(--accent); }
+  .hrow .hn { font-weight:600; }
+  .hrow .hmeta { font-size:.8rem; color:var(--muted); }
+  .hidden { display:none !important; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="logo">🏆</div>
+    <div>
+      <h1>LLM Арена</h1>
+      <p>Сравнение языковых моделей OpenRouter с оценкой ИИ-судьёй</p>
+    </div>
+  </header>
+
+  <div class="tabs">
+    <div class="tab active" data-tab="new">Новое сравнение</div>
+    <div class="tab" data-tab="history">История</div>
+  </div>
+
+  <!-- ===== NEW ===== -->
+  <section id="tab-new">
+    <div class="grid2">
+      <div class="card">
+        <h3><span class="n">1</span> Вопросы</h3>
+        <div class="qlist" id="qlist"></div>
+        <button class="addq" id="addq" style="margin-top:8px; width:100%">+ Добавить вопрос</button>
+
+        <label class="fld">Системная инструкция (необязательно)</label>
+        <textarea id="instruction" placeholder="Например: Отвечай кратко и только по-русски." style="min-height:60px"></textarea>
+        <div class="hint">Одна общая инструкция для всех моделей. Задаёт роль/стиль ответа.</div>
+      </div>
+
+      <div class="card">
+        <h3><span class="n">2</span> Модели-участники</h3>
+        <div class="chips selchips" id="selchips"></div>
+        <div class="addmodel">
+          <input type="text" id="modelinput" list="catalog" autocomplete="off"
+            placeholder="напр. aion-labs/aion-3.0">
+          <button class="btn sec small" id="addmodel">+ Добавить</button>
+        </div>
+        <datalist id="catalog"></datalist>
+        <div class="addstatus" id="addstatus"></div>
+        <div class="poplabel">Популярные — клик добавляет</div>
+        <div class="popwrap">
+          <div class="chips pop" id="popular"><div class="status"><div class="spin"></div> Загружаю…</div></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:18px">
+      <h3><span class="n">3</span> ИИ-судья</h3>
+      <div class="grid2">
+        <div>
+          <label class="fld">Модель-судья</label>
+          <input type="text" id="judge" list="catalog" autocomplete="off"
+            placeholder="напр. openai/gpt-4o-mini" style="font-family:ui-monospace,monospace; font-size:.9rem">
+          <div class="hint">Она читает каждый ответ и решает, зачёт или нет по критерию ниже. Любой ID в формате vendor/model.</div>
+        </div>
+        <div>
+          <label class="fld">Критерий оценки</label>
+          <textarea id="criteria" style="min-height:60px" placeholder="Например: Ответ фактически верен, полон и написан по-русски.">Ответ фактически верен, точен и написан понятным языком.</textarea>
+          <div class="hint">Простыми словами: каким должен быть хороший ответ.</div>
+        </div>
+      </div>
+      <label class="fld">Название прогона (необязательно)</label>
+      <input type="text" id="runname" placeholder="Напр.: Тест на знание фактов">
+    </div>
+
+    <div class="runbar">
+      <button class="btn" id="run">▶ Запустить сравнение</button>
+      <div class="status" id="runstatus"></div>
+    </div>
+  </section>
+
+  <!-- ===== RESULTS ===== -->
+  <section id="tab-results" class="hidden">
+    <button class="btn sec" id="backfromres" style="margin-bottom:18px">← Назад к форме</button>
+    <div id="results"></div>
+  </section>
+
+  <!-- ===== HISTORY ===== -->
+  <section id="tab-history" class="hidden">
+    <div class="hist" id="hist"><div class="status"><div class="spin"></div> Загружаю…</div></div>
+  </section>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const $$ = s => [...document.querySelectorAll(s)];
+
+// ---------- tabs ----------
+$$(".tab").forEach(t => t.onclick = () => showTab(t.dataset.tab));
+function showTab(name){
+  $$(".tab").forEach(t => t.classList.toggle("active", t.dataset.tab===name));
+  $("#tab-new").classList.toggle("hidden", name!=="new");
+  $("#tab-history").classList.toggle("hidden", name!=="history");
+  $("#tab-results").classList.add("hidden");
+  if(name==="new"){ $("#tab-new").classList.remove("hidden"); }
+}
+$("#backfromres").onclick = () => { $("#tab-results").classList.add("hidden"); $("#tab-new").classList.remove("hidden"); $$(".tab").forEach(t=>t.classList.toggle("active",t.dataset.tab==="new")); };
+
+// ---------- questions ----------
+function addQ(val=""){
+  const row = document.createElement("div");
+  row.className = "qitem";
+  row.innerHTML = `<textarea placeholder="Введите вопрос…"></textarea><button class="qdel" title="Удалить">×</button>`;
+  row.querySelector(".qdel").onclick = () => { row.remove(); if(!$$("#qlist .qitem").length) addQ(); };
+  row.querySelector("textarea").value = val;
+  $("#qlist").appendChild(row);
+}
+$("#addq").onclick = () => addQ();
+addQ("Столица Австралии?");
+addQ("Объясни простыми словами, что такое рекурсия.");
+</script>
+</body>
+</html>

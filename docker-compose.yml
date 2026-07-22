@@ -1,0 +1,65 @@
+services:
+  # Движок оценки: опенсорсный promptfoo (MIT). Опрашивает модели и выполняет
+  # ИИ-судью (llm-rubric). Запускается официальным образом без доработок.
+  promptfoo:
+    image: ghcr.io/promptfoo/promptfoo:latest
+    restart: unless-stopped
+    mem_limit: 1g
+    memswap_limit: 1g
+    cpus: 1.5
+    pids_limit: 512
+    expose:
+      - "3000"
+    env_file:
+      - .env
+    environment:
+      # Кеш LLM-ответов выключен: иначе повторные прогоны показывают 5мс/$0
+      # и «сравнение скорости» превращается в сравнение кеша.
+      PROMPTFOO_CACHE_ENABLED: "false"
+    volumes:
+      - promptfoo_data:/home/promptfoo/.promptfoo
+    networks:
+      - appnet
+
+  # Интерфейс и логика сценария: FastAPI-бэкенд + одностраничный фронтенд.
+  arena:
+    build: ./arena
+    restart: unless-stopped
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 1
+    pids_limit: 256
+    env_file:
+      - .env
+    environment:
+      PROMPTFOO_URL: http://promptfoo:3000
+    depends_on:
+      - promptfoo
+    networks:
+      - appnet
+
+  # Гейт: Basic Auth (htpasswd), безопасные заголовки, rate-limit на /api/run.
+  # Публикует стенд наружу на порт 3100.
+  gate:
+    image: nginx:alpine
+    restart: unless-stopped
+    mem_limit: 128m
+    memswap_limit: 128m
+    cpus: 0.5
+    pids_limit: 256
+    depends_on:
+      - arena
+    ports:
+      - "3100:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./htpasswd:/etc/nginx/.htpasswd:ro
+    networks:
+      - appnet
+
+networks:
+  appnet:
+    driver: bridge
+
+volumes:
+  promptfoo_data:

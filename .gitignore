@@ -1,0 +1,42 @@
+# ---- Секреты и локальная конфигурация ----
+.env
+.env.*
+!.env.example
+
+# Реальный файл Basic Auth (в репозиторий кладём только пример)
+htpasswd
+!htpasswd.example
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+
+# ---- Данные, логи, тома ----
+data/
+logs/
+*.log
+promptfoo_data/
+
+# ---- Резервные копии и временные файлы ----
+*.bak
+*.bak.*
+*.tmp
+*.orig
+*~
+
+# ---- Системное / IDE ----
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
