@@ -267,6 +267,68 @@ function addQ(val=""){
 $("#addq").onclick = () => addQ();
 addQ("Столица Австралии?");
 addQ("Объясни простыми словами, что такое рекурсия.");
+
+// ---------- models ----------
+const selected = new Map();   // id -> {price_in, price_out}|null
+let priceMap = {};            // id -> {price_in, price_out}
+
+function priceStr(p){ return (p && (p.price_in||p.price_out)) ? `$${p.price_in}/$${p.price_out}` : ""; }
+
+function refreshPopAdded(){
+  $$("#popular .chip").forEach(c => c.classList.toggle("added", selected.has(c.dataset.id)));
+}
+function renderChips(){
+  const box = $("#selchips");
+  if(!selected.size){
+    box.innerHTML = `<span class="hint">Пока ничего не выбрано — добавьте 2 и более модели.</span>`;
+  } else {
+    box.innerHTML = "";
+    [...selected.keys()].forEach(id => {
+      const chip = document.createElement("span");
+      chip.className = "chip";
+      const ps = priceStr(priceMap[id]);
+      chip.innerHTML = `<span>${esc(id)}</span>${ps?`<span class="cp">${ps}</span>`:""}<span class="cx" title="Убрать">×</span>`;
+      chip.querySelector(".cx").onclick = () => { selected.delete(id); renderChips(); };
+      box.appendChild(chip);
+    });
+  }
+  refreshPopAdded();
+}
+function addModel(id){
+  id = (id||"").trim();
+  if(!id || selected.has(id)) return;
+  selected.set(id, priceMap[id] || null);
+  renderChips();
+}
+
+async function loadModels(){
+  const r = await fetch("/api/models");
+  const d = await r.json();
+  (d.catalog||[]).forEach(m => priceMap[m.id] = { price_in:m.price_in, price_out:m.price_out });
+  $("#catalog").innerHTML = (d.catalog||[]).map(m => `<option value="${m.id}">`).join("");
+  const list = d.popular || [];
+  const pop = $("#popular");
+  if(!list.length){
+    pop.innerHTML = `<span class="hint">Каталог недоступен — добавляйте модели по ID выше.</span>`;
+  } else {
+    pop.innerHTML = "";
+    list.forEach(m => {
+      const chip = document.createElement("span");
+      chip.className = "chip"; chip.dataset.id = m.id;
+      const ps = priceStr(m);
+      chip.innerHTML = `<span>${esc(m.id)}</span>${ps?`<span class="cp">${ps}</span>`:""}`;
+      chip.onclick = () => { addModel(m.id); };
+      pop.appendChild(chip);
+    });
+  }
+  list.slice(0,2).forEach(m => selected.set(m.id, { price_in:m.price_in, price_out:m.price_out }));
+  renderChips();
+  const smart = list.find(m => /gpt-4o-mini|gpt-4\.1-mini|gemini.*flash|sonnet/.test(m.id)) || list[0];
+  if(smart && !$("#judge").value) $("#judge").value = smart.id;
+}
+loadModels();
+
+function esc(s){ return (s==null?"":String(s)).replace(/[&<>"]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
 </script>
 </body>
 </html>
