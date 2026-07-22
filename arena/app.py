@@ -48,29 +48,37 @@ CANDIDATE_MODELS = [
     "moonshotai/kimi-k2",
 ]
 
-RUSSIAN_RUBRIC = (
-    "Ты — строгий и беспристрастный оценщик ответов ИИ-моделей. "
-    "Оцени ОТВЕТ строго по КРИТЕРИЮ. "
-    "Верни ТОЛЬКО валидный JSON без пояснений вокруг, вида: "
-    '{"pass": true|false, "score": число от 0 до 1, "reason": "краткое обоснование"}. '
-    "Поле reason ОБЯЗАТЕЛЬНО пиши на русском языке, одно-два предложения."
-)
+def _nj_safe(s: str) -> str:
+    """Гасим nunjucks-синтаксис в пользовательском тексте, чтобы движок
+    не пытался его рендерить как шаблон."""
+    return s.replace("{{", "{ {").replace("}}", "} }").replace("{%", "{ %")
 
 
-def build_rubric() -> str:
-    """Промпт судьи: критерий + ответ модели.
-    Критерий и ответ подставляются движком через {{rubric}} и {{output}}."""
+def build_rubric(question: str, instruction: str) -> str:
+    """Промпт судьи: видит вопрос, инструкцию моделей, критерий и ответ.
+    Вопрос/инструкция вшиты литералами (не через vars — надёжнее)."""
+    sys_txt = (
+        "Ты — строгий и беспристрастный оценщик ответов ИИ-моделей. "
+        "Тебе дан ВОПРОС, на который отвечала модель"
+        + (", и ИНСТРУКЦИЯ, которой модель обязана была следовать" if instruction else "")
+        + ". Оцени ОТВЕТ строго по КРИТЕРИЮ"
+        + (" с учётом ИНСТРУКЦИИ (если ответ следует инструкции — это плюс, а не минус)" if instruction else "")
+        + ". Верни ТОЛЬКО валидный JSON без пояснений вокруг, вида: "
+        '{"pass": true|false, "score": число от 0 до 1, "reason": "краткое обоснование"}. '
+        "Поле reason ОБЯЗАТЕЛЬНО пиши на русском языке, одно-два предложения."
+    )
+    user_parts = [f"ВОПРОС:\n{_nj_safe(question)}"]
+    if instruction:
+        user_parts.append(f"ИНСТРУКЦИЯ ДЛЯ МОДЕЛИ:\n{_nj_safe(instruction)}")
+    user_parts.append("КРИТЕРИЙ ОЦЕНКИ:\n{{rubric}}")
+    user_parts.append("ОТВЕТ МОДЕЛИ ДЛЯ ОЦЕНКИ:\n{{output}}")
     return jsonlib.dumps(
         [
-            {"role": "system", "content": RUSSIAN_RUBRIC},
-            {
-                "role": "user",
-                "content": "КРИТЕРИЙ ОЦЕНКИ:\n{{rubric}}\n\nОТВЕТ МОДЕЛИ ДЛЯ ОЦЕНКИ:\n{{output}}",
-            },
+            {"role": "system", "content": sys_txt},
+            {"role": "user", "content": "\n\n".join(user_parts)},
         ],
         ensure_ascii=False,
     )
-
 
 app = FastAPI(title="LLM Арена")
 
@@ -137,10 +145,13 @@ async def _load_pricing() -> dict:
             prices = {}
             for m in r.json().get("data", []):
                 p = m.get("pricing") or {}
+                top = m.get("top_provider") or {}
                 try:
                     prices[m["id"]] = {
                         "prompt": float(p.get("prompt") or 0),
                         "completion": float(p.get("completion") or 0),
+                        "max_out": top.get("max_completion_tokens"),
+                        "ctx": m.get("context_length"),
                     }
                 except (TypeError, ValueError):
                     continue
@@ -222,12 +233,32 @@ async def api_run(req: RunRequest):
 
     base = questions[0]
     name = req.name.strip() or (base[:60] + ("…" if len(base) > 60 else ""))
+    prices = await _load_pricing()
+
+    # запас под входной промпт: у части моделей max_completion = весь контекст,
+    # и без резерва OpenRouter отвечает 400 «не влезает»
+    est_prompt = max(
+        (len(q) + len(req.instruction)) // 3 + 500 for q in questions
+    )
+    reserve = max(8192, est_prompt * 2)
+
+    def cap(model: str) -> int:
+        # без явного max_tokens promptfoo сам режет генерацию на 1024 токенах,
+        # поэтому ставим потолок = собственный максимум модели из каталога,
+        # но не выше демо-лимита MAX_OUTPUT_TOKENS (защита от дорогих длинных ответов)
+        info = prices.get(model) or {}
+        cands = [MAX_OUTPUT_TOKENS]
+        if info.get("max_out"):
+            cands.append(int(info["max_out"]))
+        if info.get("ctx"):
+            cands.append(max(1024, int(info["ctx"]) - reserve))
+        return min(cands)
 
     config = {
         "description": RUN_PREFIX + name,
         "prompts": [prompt],
         "providers": [
-            {"id": f"openrouter:{m}", "config": {"max_tokens": MAX_OUTPUT_TOKENS}}
+            {"id": f"openrouter:{m}", "config": {"max_tokens": cap(m)}}
             for m in req.models
         ],
         "tests": [
@@ -236,9 +267,9 @@ async def api_run(req: RunRequest):
                 "options": {
                     "provider": {
                         "id": f"openrouter:{req.judge}",
-                        "config": {"max_tokens": MAX_OUTPUT_TOKENS},
+                        "config": {"max_tokens": cap(req.judge)},
                     },
-                    "rubricPrompt": build_rubric(),
+                    "rubricPrompt": build_rubric(q, req.instruction.strip()),
                 },
                 "assert": [{"type": "llm-rubric", "value": req.criteria.strip()}],
             }
@@ -281,7 +312,13 @@ def _transform(result: dict, config: dict | None, prices: dict) -> dict:
             if isinstance(output, str)
             else ("" if output is None else jsonlib.dumps(output, ensure_ascii=False))
         )
-        error = e.get("error")
+        # promptfoo кладёт в entry.error и вердикт проваленного ассерта
+        # (failureReason=1) — это НЕ сбой, ответ есть и его надо показывать.
+        # Жёсткая ошибка = сбой запроса (failureReason=2 / response.error / пусто).
+        resp_err = (e.get("response") or {}).get("error")
+        error = resp_err or (
+            e.get("error") if (e.get("failureReason") == 2 or not answer) else None
+        )
 
         cell = {
             "model": model,
