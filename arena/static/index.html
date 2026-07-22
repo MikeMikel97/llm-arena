@@ -328,6 +328,96 @@ async function loadModels(){
 }
 loadModels();
 
+// ---------- run ----------
+let poll = null;
+$("#run").onclick = async () => {
+  const questions = $$("#qlist textarea").map(t=>t.value.trim()).filter(Boolean);
+  const models = [...selected.keys()];
+  const st = $("#runstatus");
+
+  if(questions.length<1){ st.innerHTML = `<span style="color:var(--red)">Добавьте минимум 1 вопрос.</span>`; return; }
+  if(models.length<2){ st.innerHTML = `<span style="color:var(--red)">Добавьте минимум 2 модели.</span>`; return; }
+
+  $("#run").disabled = true;
+  st.innerHTML = `<div class="spin"></div> Отправляю задание…`;
+  try {
+    const r = await fetch("/api/run", { method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({ name:$("#runname").value, instruction:$("#instruction").value, questions, models }) });
+    if(!r.ok){ throw new Error((await r.json()).detail || "ошибка запуска"); }
+    const { job } = await r.json();
+    st.innerHTML = `<div class="spin"></div> Идёт опрос моделей…`;
+    poll = setInterval(() => checkJob(job), 2500);
+    checkJob(job);
+  } catch(e){
+    st.innerHTML = `<span style="color:var(--red)">${e.message}</span>`;
+    $("#run").disabled = false;
+  }
+};
+
+async function checkJob(job){
+  const r = await fetch("/api/run/"+job);
+  const d = await r.json();
+  if(d.status==="complete"){
+    clearInterval(poll); $("#run").disabled = false; $("#runstatus").innerHTML = "";
+    renderResults(d);
+  } else if(d.status==="error"){
+    clearInterval(poll); $("#run").disabled = false;
+    $("#runstatus").innerHTML = `<span style="color:var(--red)">Ошибка: ${d.error||"неизвестно"}</span>`;
+  }
+}
+
+// ---------- render ----------
+function fmtCost(c){ return "$"+(c||0).toFixed(4); }
+function renderResults(d){
+  $("#tab-new").classList.add("hidden");
+  $("#tab-history").classList.add("hidden");
+  $("#tab-results").classList.remove("hidden");
+  const el = $("#results");
+  if(!d.rows || !d.rows.length){ el.innerHTML = `<div class="empty">Пусто.</div>`; return; }
+
+  const medals = ["🥇","🥈","🥉"];
+  let html = "";
+  html += `<div class="podium">`;
+  d.summary.forEach((s,i) => {
+    const win = i===0;
+    html += `<div class="pcard ${win?"win":""}">
+      ${win?'<div class="crown">👑</div>':''}
+      <div class="rank">${medals[i]||""} ${i+1} место</div>
+      <div class="pm">${esc(s.model)}</div>
+      <div class="meta">
+        <span>⚡ ${s.avg_latency_ms} мс сред.</span>
+        <span>🎟️ ${s.tokens} ток.</span>
+        <span>💰 <b>${fmtCost(s.cost)}</b></span>
+        ${s.errors?`<span style="color:var(--red)">⚠️ ошибок: ${s.errors}</span>`:""}
+      </div>
+    </div>`;
+  });
+  html += `</div>`;
+
+  // table
+  const cols = d.summary.map(s=>s.model);
+  html += `<table class="res"><thead><tr><th class="qcol">Вопрос</th>`;
+  cols.forEach(m => html += `<th>${esc(m)}</th>`);
+  html += `</tr></thead><tbody>`;
+  d.rows.forEach(row => {
+    html += `<tr><td class="qcell">${esc(row.question)}</td>`;
+    cols.forEach(m => {
+      const c = row.cells.find(x=>x.model===m);
+      if(!c){ html += `<td></td>`; return; }
+      html += `<td><div class="cell">`;
+      if(c.error){ html += `<div class="err">⚠️ ${esc(c.error)}</div>`; }
+      else {
+        html += `<div class="ans">${esc(c.answer||"")}</div>`;
+        html += `<div class="stat">⚡${c.latency_ms}мс · ${c.tokens}ток · ${fmtCost(c.cost)}</div>`;
+      }
+      html += `</div></td>`;
+    });
+    html += `</tr>`;
+  });
+  html += `</tbody></table>`;
+  el.innerHTML = html;
+  $("#runstatus").innerHTML = "";
+}
 function esc(s){ return (s==null?"":String(s)).replace(/[&<>"]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
 </script>
 </body>

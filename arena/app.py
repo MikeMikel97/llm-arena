@@ -7,14 +7,22 @@
 import asyncio
 import os
 import time
+import json as jsonlib
 
 import httpx
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
 
 PROMPTFOO = os.environ.get("PROMPTFOO_URL", "http://promptfoo:3000")
 OR_KEY = os.environ["OPENROUTER_API_KEY"]
 OR_BASE = "https://openrouter.ai/api/v1"
+
+# Лимиты стоимости прогона (защита от abuse: без них один запрос = неограниченный счёт).
+MAX_QUESTIONS = int(os.environ.get("ARENA_MAX_QUESTIONS", "20"))
+MAX_MODELS = int(os.environ.get("ARENA_MAX_MODELS", "8"))
+MAX_QUESTION_CHARS = int(os.environ.get("ARENA_MAX_QUESTION_CHARS", "8000"))
+MAX_OUTPUT_TOKENS = int(os.environ.get("ARENA_MAX_OUTPUT_TOKENS", "2048"))
 
 # Кандидаты в выпадающий список; реальная доступность на ключе проверяется пробой.
 CANDIDATE_MODELS = [
@@ -151,6 +159,152 @@ async def validate_model(model: str):
     e["ok"] = ok
     e["error"] = err
     return e
+
+
+class RunRequest(BaseModel):
+    name: str = ""
+    instruction: str = ""
+    questions: list[str] = Field(min_length=1, max_length=MAX_QUESTIONS)
+    models: list[str] = Field(min_length=1, max_length=MAX_MODELS)
+
+
+@app.post("/api/run")
+async def api_run(req: RunRequest):
+    questions = [q.strip() for q in req.questions if q.strip()]
+    if not questions:
+        raise HTTPException(400, "Нет вопросов")
+    # потолки стоимости: число вопросов/моделей и длина вопроса
+    if len(questions) > MAX_QUESTIONS:
+        raise HTTPException(400, f"Слишком много вопросов (лимит {MAX_QUESTIONS})")
+    if len(req.models) > MAX_MODELS:
+        raise HTTPException(400, f"Слишком много моделей (лимит {MAX_MODELS})")
+    oversized = next((q for q in questions if len(q) > MAX_QUESTION_CHARS), None)
+    if oversized is not None:
+        raise HTTPException(413, f"Вопрос слишком длинный (лимит {MAX_QUESTION_CHARS} симв.)")
+    if req.instruction.strip():
+        prompt = jsonlib.dumps(
+            [
+                {"role": "system", "content": req.instruction.strip()},
+                {"role": "user", "content": "{{question}}"},
+            ],
+            ensure_ascii=False,
+        )
+    else:
+        prompt = "{{question}}"
+
+    base = questions[0]
+    name = req.name.strip() or (base[:60] + ("…" if len(base) > 60 else ""))
+
+    config = {
+        "description": name,
+        "prompts": [prompt],
+        "providers": [
+            {"id": f"openrouter:{m}", "config": {"max_tokens": MAX_OUTPUT_TOKENS}}
+            for m in req.models
+        ],
+        "tests": [
+            {"vars": {"question": q}}
+            for q in questions
+        ],
+    }
+    async with httpx.AsyncClient() as client:
+        r = await client.post(
+            f"{PROMPTFOO}/api/eval/job", json=config, timeout=30
+        )
+    if r.status_code != 200:
+        raise HTTPException(502, f"движок оценки отказал: {r.text[:300]}")
+    return {"job": r.json()["id"]}
+
+
+def _transform(result: dict, prices: dict) -> dict:
+    """promptfoo result -> компактная структура для UI."""
+    entries = result.get("results", [])
+    by_q: dict[int, dict] = {}
+    model_stats: dict[str, dict] = {}
+
+    for e in entries:
+        pid = (e.get("provider") or {}).get("id", "")
+        model = pid.split(":", 1)[-1]
+        tidx = e.get("testIdx", 0)
+        tu = e.get("tokenUsage") or {}
+        p = prices.get(model, {})
+        cost = tu.get("prompt", 0) * p.get("prompt", 0) + tu.get(
+            "completion", 0
+        ) * p.get("completion", 0)
+        output = (e.get("response") or {}).get("output")
+        answer = (
+            output
+            if isinstance(output, str)
+            else ("" if output is None else jsonlib.dumps(output, ensure_ascii=False))
+        )
+        error = e.get("error")
+
+        cell = {
+            "model": model,
+            "answer": answer,
+            "error": error,
+            "latency_ms": e.get("latencyMs", 0),
+            "tokens": tu.get("total", 0),
+            "cost": round(cost, 6),
+        }
+        q = (e.get("vars") or {}).get("question", f"#{tidx + 1}")
+        row = by_q.setdefault(tidx, {"question": q, "cells": []})
+        row["cells"].append(cell)
+
+        st = model_stats.setdefault(
+            model, {"lat": [], "tokens": 0, "cost": 0.0, "errors": 0}
+        )
+        st["lat"].append(e.get("latencyMs", 0))
+        st["tokens"] += tu.get("total", 0)
+        st["cost"] += cost
+        if error:
+            st["errors"] += 1
+
+    summary = []
+    for m, st in model_stats.items():
+        n = max(len(st["lat"]), 1)
+        summary.append(
+            {
+                "model": m,
+                "avg_latency_ms": round(sum(st["lat"]) / n),
+                "tokens": st["tokens"],
+                "cost": round(st["cost"], 6),
+                "errors": st["errors"],
+            }
+        )
+    summary.sort(key=lambda s: (s["errors"], s["avg_latency_ms"]))
+
+    rows = [by_q[k] for k in sorted(by_q)]
+    # порядок ячеек в строках — как в summary (лучшие слева)
+    order = {s["model"]: i for i, s in enumerate(summary)}
+    for row in rows:
+        row["cells"].sort(key=lambda c: order.get(c["model"], 99))
+
+    return {
+        "summary": summary,
+        "winner": summary[0]["model"] if summary else None,
+        "rows": rows,
+    }
+
+
+@app.get("/api/run/{job_id}")
+async def api_run_status(job_id: str):
+    async with httpx.AsyncClient() as client:
+        r = await client.get(f"{PROMPTFOO}/api/eval/job/{job_id}", timeout=30)
+    if r.status_code != 200:
+        raise HTTPException(502, "движок не отвечает")
+    d = r.json()
+    status = d.get("status")
+    if status in ("complete",):
+        prices = await _load_pricing()
+        out = _transform(d.get("result") or {}, prices)
+        out["status"] = "complete"
+        out["evalId"] = d.get("evalId")
+        return out
+    if status in ("error", "failed"):
+        logs = d.get("logs") or []
+        return {"status": "error", "error": "\n".join(map(str, logs[-5:]))}
+    return {"status": status or "in-progress"}
 
 
 @app.get("/health")
