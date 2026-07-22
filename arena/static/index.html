@@ -330,22 +330,28 @@ loadModels();
 
 // ---------- run ----------
 let poll = null;
+let lastRun = { criteria:"", instruction:"" };
 $("#run").onclick = async () => {
   const questions = $$("#qlist textarea").map(t=>t.value.trim()).filter(Boolean);
   const models = [...selected.keys()];
+  const judge = $("#judge").value.trim();
+  const criteria = $("#criteria").value.trim();
   const st = $("#runstatus");
 
   if(questions.length<1){ st.innerHTML = `<span style="color:var(--red)">Добавьте минимум 1 вопрос.</span>`; return; }
   if(models.length<2){ st.innerHTML = `<span style="color:var(--red)">Добавьте минимум 2 модели.</span>`; return; }
+  if(!judge){ st.innerHTML = `<span style="color:var(--red)">Укажите модель-судью.</span>`; return; }
+  if(!criteria){ st.innerHTML = `<span style="color:var(--red)">Укажите критерий оценки.</span>`; return; }
 
   $("#run").disabled = true;
+  lastRun = { criteria, instruction: $("#instruction").value.trim() };
   st.innerHTML = `<div class="spin"></div> Отправляю задание…`;
   try {
     const r = await fetch("/api/run", { method:"POST", headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({ name:$("#runname").value, instruction:$("#instruction").value, questions, models }) });
+      body: JSON.stringify({ name:$("#runname").value, instruction:$("#instruction").value, questions, models, judge, criteria }) });
     if(!r.ok){ throw new Error((await r.json()).detail || "ошибка запуска"); }
     const { job } = await r.json();
-    st.innerHTML = `<div class="spin"></div> Идёт опрос моделей…`;
+    st.innerHTML = `<div class="spin"></div> Идёт опрос моделей и оценка судьёй…`;
     poll = setInterval(() => checkJob(job), 2500);
     checkJob(job);
   } catch(e){
@@ -359,6 +365,8 @@ async function checkJob(job){
   const d = await r.json();
   if(d.status==="complete"){
     clearInterval(poll); $("#run").disabled = false; $("#runstatus").innerHTML = "";
+    if(!d.criteria) d.criteria = lastRun.criteria;
+    if(!d.instruction) d.instruction = lastRun.instruction;
     renderResults(d);
   } else if(d.status==="error"){
     clearInterval(poll); $("#run").disabled = false;
@@ -377,6 +385,8 @@ function renderResults(d){
 
   const medals = ["🥇","🥈","🥉"];
   let html = "";
+  if(d.criteria) html += `<div class="critbar">⚖️ <b>Критерий судьи:</b> ${esc(d.criteria)}${d.instruction?`<br>🧭 <b>Инструкция:</b> ${esc(d.instruction)}`:""}</div>`;
+
   html += `<div class="podium">`;
   d.summary.forEach((s,i) => {
     const win = i===0;
@@ -384,6 +394,7 @@ function renderResults(d){
       ${win?'<div class="crown">👑</div>':''}
       <div class="rank">${medals[i]||""} ${i+1} место</div>
       <div class="pm">${esc(s.model)}</div>
+      <div class="score">${Math.round(s.avg_score*100)}<small>/100</small></div>
       <div class="meta">
         <span>⚡ ${s.avg_latency_ms} мс сред.</span>
         <span>🎟️ ${s.tokens} ток.</span>
@@ -409,6 +420,7 @@ function renderResults(d){
       else {
         html += `<div class="ans">${esc(c.answer||"")}</div>`;
         html += `<div class="stat">⚡${c.latency_ms}мс · ${c.tokens}ток · ${fmtCost(c.cost)}</div>`;
+        html += `<div class="jr"><span class="badge ${c.pass?"pass":"fail"}">${c.pass?"✓ зачёт":"✗ незачёт"} ${Math.round(c.score*100)}/100</span> ${esc(c.reason||"")}</div>`;
       }
       html += `</div></td>`;
     });

@@ -46,6 +46,30 @@ CANDIDATE_MODELS = [
     "moonshotai/kimi-k2",
 ]
 
+RUSSIAN_RUBRIC = (
+    "Ты — строгий и беспристрастный оценщик ответов ИИ-моделей. "
+    "Оцени ОТВЕТ строго по КРИТЕРИЮ. "
+    "Верни ТОЛЬКО валидный JSON без пояснений вокруг, вида: "
+    '{"pass": true|false, "score": число от 0 до 1, "reason": "краткое обоснование"}. '
+    "Поле reason ОБЯЗАТЕЛЬНО пиши на русском языке, одно-два предложения."
+)
+
+
+def build_rubric() -> str:
+    """Промпт судьи: критерий + ответ модели.
+    Критерий и ответ подставляются движком через {{rubric}} и {{output}}."""
+    return jsonlib.dumps(
+        [
+            {"role": "system", "content": RUSSIAN_RUBRIC},
+            {
+                "role": "user",
+                "content": "КРИТЕРИЙ ОЦЕНКИ:\n{{rubric}}\n\nОТВЕТ МОДЕЛИ ДЛЯ ОЦЕНКИ:\n{{output}}",
+            },
+        ],
+        ensure_ascii=False,
+    )
+
+
 app = FastAPI(title="LLM Арена")
 
 _models_cache: dict = {"ts": 0.0, "available": None}
@@ -166,6 +190,8 @@ class RunRequest(BaseModel):
     instruction: str = ""
     questions: list[str] = Field(min_length=1, max_length=MAX_QUESTIONS)
     models: list[str] = Field(min_length=1, max_length=MAX_MODELS)
+    judge: str
+    criteria: str
 
 
 @app.post("/api/run")
@@ -203,7 +229,17 @@ async def api_run(req: RunRequest):
             for m in req.models
         ],
         "tests": [
-            {"vars": {"question": q}}
+            {
+                "vars": {"question": q},
+                "options": {
+                    "provider": {
+                        "id": f"openrouter:{req.judge}",
+                        "config": {"max_tokens": MAX_OUTPUT_TOKENS},
+                    },
+                    "rubricPrompt": build_rubric(),
+                },
+                "assert": [{"type": "llm-rubric", "value": req.criteria.strip()}],
+            }
             for q in questions
         ],
     }
@@ -226,6 +262,12 @@ def _transform(result: dict, prices: dict) -> dict:
         pid = (e.get("provider") or {}).get("id", "")
         model = pid.split(":", 1)[-1]
         tidx = e.get("testIdx", 0)
+        gr = e.get("gradingResult") or {}
+        comp = (gr.get("componentResults") or [{}])[0]
+        score = comp.get("score", gr.get("score"))
+        if score is None:
+            score = 1.0 if e.get("success") else 0.0
+        reason = comp.get("reason") or gr.get("reason") or ""
         tu = e.get("tokenUsage") or {}
         p = prices.get(model, {})
         cost = tu.get("prompt", 0) * p.get("prompt", 0) + tu.get(
@@ -243,6 +285,9 @@ def _transform(result: dict, prices: dict) -> dict:
             "model": model,
             "answer": answer,
             "error": error,
+            "score": round(float(score), 3),
+            "pass": bool(gr.get("pass", e.get("success"))),
+            "reason": reason,
             "latency_ms": e.get("latencyMs", 0),
             "tokens": tu.get("total", 0),
             "cost": round(cost, 6),
@@ -252,8 +297,9 @@ def _transform(result: dict, prices: dict) -> dict:
         row["cells"].append(cell)
 
         st = model_stats.setdefault(
-            model, {"lat": [], "tokens": 0, "cost": 0.0, "errors": 0}
+            model, {"scores": [], "lat": [], "tokens": 0, "cost": 0.0, "errors": 0}
         )
+        st["scores"].append(float(score))
         st["lat"].append(e.get("latencyMs", 0))
         st["tokens"] += tu.get("total", 0)
         st["cost"] += cost
@@ -262,17 +308,18 @@ def _transform(result: dict, prices: dict) -> dict:
 
     summary = []
     for m, st in model_stats.items():
-        n = max(len(st["lat"]), 1)
+        n = max(len(st["scores"]), 1)
         summary.append(
             {
                 "model": m,
+                "avg_score": round(sum(st["scores"]) / n, 3),
                 "avg_latency_ms": round(sum(st["lat"]) / n),
                 "tokens": st["tokens"],
                 "cost": round(st["cost"], 6),
                 "errors": st["errors"],
             }
         )
-    summary.sort(key=lambda s: (s["errors"], s["avg_latency_ms"]))
+    summary.sort(key=lambda s: (-s["avg_score"], s["avg_latency_ms"]))
 
     rows = [by_q[k] for k in sorted(by_q)]
     # порядок ячеек в строках — как в summary (лучшие слева)
